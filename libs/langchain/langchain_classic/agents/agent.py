@@ -1237,6 +1237,43 @@ class AgentExecutor(Chain):
             return False
         return self.max_execution_time is None or time_elapsed < self.max_execution_time
 
+    def _log_stop_reason(self, iterations: int, time_elapsed: float) -> None:
+        """Emit a single warning when the agent loop exits due to a hard limit.
+
+        Called from both sync and async execution paths immediately before
+        falling back to ``return_stopped_response``. Helps users notice that
+        the agent did not finish naturally and is about to return a fallback
+        message, which is a common source of silent failures and unexpected
+        LLM spend.
+        """
+        if (
+            self.max_iterations is not None
+            and iterations >= self.max_iterations
+        ):
+            logger.warning(
+                "AgentExecutor stopped after reaching max_iterations=%d "
+                "(elapsed=%.2fs). The agent did not produce an AgentFinish; "
+                "a fallback response will be returned via "
+                "early_stopping_method=%r. Consider increasing max_iterations, "
+                "simplifying the task, or improving tool descriptions.",
+                self.max_iterations,
+                time_elapsed,
+                self.early_stopping_method,
+            )
+        elif (
+            self.max_execution_time is not None
+            and time_elapsed >= self.max_execution_time
+        ):
+            logger.warning(
+                "AgentExecutor stopped after reaching max_execution_time=%.2fs "
+                "(iterations=%d). The agent did not produce an AgentFinish; "
+                "a fallback response will be returned via "
+                "early_stopping_method=%r.",
+                self.max_execution_time,
+                iterations,
+                self.early_stopping_method,
+            )
+
     def _return(
         self,
         output: AgentFinish,
@@ -1614,6 +1651,7 @@ class AgentExecutor(Chain):
                     )
             iterations += 1
             time_elapsed = time.time() - start_time
+        self._log_stop_reason(iterations, time_elapsed)
         output = self._action_agent.return_stopped_response(
             self.early_stopping_method,
             intermediate_steps,
@@ -1671,6 +1709,7 @@ class AgentExecutor(Chain):
 
                     iterations += 1
                     time_elapsed = time.time() - start_time
+                self._log_stop_reason(iterations, time_elapsed)
                 output = self._action_agent.return_stopped_response(
                     self.early_stopping_method,
                     intermediate_steps,
@@ -1683,6 +1722,7 @@ class AgentExecutor(Chain):
                 )
         except (TimeoutError, asyncio.TimeoutError):
             # stop early when interrupted by the async timeout
+            self._log_stop_reason(iterations, time_elapsed)
             output = self._action_agent.return_stopped_response(
                 self.early_stopping_method,
                 intermediate_steps,
